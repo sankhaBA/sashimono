@@ -15,6 +15,8 @@ namespace msg
         std::string image;
         std::string outbound_ipv6;
         std::string outbound_net_interface;
+        std::string engine_version; // Empty for legacy images.
+        std::string engine_os;      // Only when the image tag doesn't name the OS, e.g. "ubt24".
     };
 
     struct history_configuration
@@ -176,6 +178,10 @@ namespace msg
     constexpr const char *FLD_IMAGE = "image";
     constexpr const char *FLD_OUTBOUND_IPV6 = "outbound_ipv6";
     constexpr const char *FLD_OUTBOUND_NET_INTERFACE = "outbound_net_interface";
+    constexpr const char *FLD_ENGINE_VERSION = "engine_version";
+    constexpr const char *FLD_ENGINE_OS = "engine_os";
+    constexpr const char *FLD_BUILD_ID = "build_id";
+    constexpr const char *FLD_HPFS_BUILD_ID = "hpfs_build_id";
     constexpr const char *FLD_KNOWN_PEERS = "known_peers";
     constexpr const char *FLD_MESH = "mesh";
     constexpr const char *FLD_USER = "user";

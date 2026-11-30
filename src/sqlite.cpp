@@ -23,8 +23,8 @@ namespace sqlite
 
     constexpr const char *INSERT_INTO_HP_INSTANCE = "INSERT INTO instances("
                                                     "owner_pubkey, time, username, status, name, ip,"
-                                                    "peer_port, user_port, init_gp_tcp_port, init_gp_udp_port, pubkey, contract_id, image_name"
-                                                    ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)";
+                                                    "peer_port, user_port, init_gp_tcp_port, init_gp_udp_port, pubkey, contract_id, image_name, build_id, hpfs_build_id"
+                                                    ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
     constexpr const char *GET_VACANT_PORTS_FROM_HP = "SELECT DISTINCT peer_port, user_port, init_gp_tcp_port, init_gp_udp_port FROM "
                                                      "instances WHERE status == ? AND user_port NOT IN"
@@ -40,9 +40,9 @@ namespace sqlite
 
     constexpr const char *GET_RUNNING_INSTANCE_NAMES = "SELECT name FROM instances WHERE status = ?";
 
-    constexpr const char *GET_INSTANCE_LIST = "SELECT name, username, user_port, peer_port, init_gp_tcp_port, init_gp_udp_port, status, image_name, contract_id FROM instances WHERE status != ?";
+    constexpr const char *GET_INSTANCE_LIST = "SELECT name, username, user_port, peer_port, init_gp_tcp_port, init_gp_udp_port, status, image_name, contract_id, build_id, hpfs_build_id FROM instances WHERE status != ?";
 
-    constexpr const char *GET_INSTANCE = "SELECT name, username, user_port, peer_port, init_gp_tcp_port, init_gp_udp_port, status, image_name FROM instances WHERE name == ? AND status != ?";
+    constexpr const char *GET_INSTANCE = "SELECT name, username, user_port, peer_port, init_gp_tcp_port, init_gp_udp_port, status, image_name, build_id, hpfs_build_id FROM instances WHERE name == ? AND status != ?";
 
     constexpr const char *IS_TABLE_EXISTS = "SELECT * FROM sqlite_master WHERE type='table' AND name = ?";
 
@@ -50,6 +50,24 @@ namespace sqlite
 
     // Message boad database queries
     constexpr const char *GET_LEASES_LIST = "SELECT timestamp, tx_hash, tenant_xrp_address, life_moments, container_name, created_on_ledger, status FROM leases WHERE status = 'Acquired' OR status = 'Extended'";
+
+    /**
+     * Reads a TEXT column, returning an empty string for NULL. Columns added by migrations are NULL on older rows.
+     */
+    std::string column_text(sqlite3_stmt *stmt, const int column)
+    {
+        const unsigned char *text = sqlite3_column_text(stmt, column);
+        return text == NULL ? std::string() : std::string(reinterpret_cast<const char *>(text));
+    }
+
+    /**
+     * Binds a text value, or NULL when it is empty, so legacy instances keep NULL build columns.
+     */
+    int bind_text_or_null(sqlite3_stmt *stmt, const int index, const std::string &value)
+    {
+        return value.empty() ? sqlite3_bind_null(stmt, index)
+                             : sqlite3_bind_text(stmt, index, value.data(), value.length(), SQLITE_STATIC);
+    }
 
     /**
      * Opens a connection to a given databse and give the db pointer.
@@ -372,7 +390,9 @@ namespace sqlite
                 table_column_info("init_gp_udp_port", COLUMN_DATA_TYPE::INT),
                 table_column_info("pubkey", COLUMN_DATA_TYPE::TEXT),
                 table_column_info("contract_id", COLUMN_DATA_TYPE::TEXT),
-                table_column_info("image_name", COLUMN_DATA_TYPE::TEXT)};
+                table_column_info("image_name", COLUMN_DATA_TYPE::TEXT),
+                table_column_info("build_id", COLUMN_DATA_TYPE::TEXT),
+                table_column_info("hpfs_build_id", COLUMN_DATA_TYPE::TEXT)};
 
             if (create_table(db, INSTANCE_TABLE, columns) == -1 ||
                 create_index(db, INSTANCE_TABLE, "name", true) == -1 ||
@@ -388,6 +408,17 @@ namespace sqlite
             if (alter_table(db, INSTANCE_TABLE, columns) == -1)
                 return -1;
         }
+
+        // Added in 0.13.0 for host engine builds. Rows created earlier stay NULL, which means a legacy instance.
+        std::vector<table_column_info> build_columns;
+        for (const char *column : {"build_id", "hpfs_build_id"})
+        {
+            if (!is_column_exists(db, INSTANCE_TABLE, column))
+                build_columns.push_back(table_column_info(column, COLUMN_DATA_TYPE::TEXT));
+        }
+        if (!build_columns.empty() && alter_table(db, INSTANCE_TABLE, build_columns) == -1)
+            return -1;
+
         return 0;
     }
 
@@ -414,6 +445,8 @@ namespace sqlite
             sqlite3_bind_text(stmt, 11, info.pubkey.data(), info.pubkey.length(), SQLITE_STATIC) == SQLITE_OK &&
             sqlite3_bind_text(stmt, 12, info.contract_id.data(), info.contract_id.length(), SQLITE_STATIC) == SQLITE_OK &&
             sqlite3_bind_text(stmt, 13, info.image_name.data(), info.image_name.length(), SQLITE_STATIC) == SQLITE_OK &&
+            bind_text_or_null(stmt, 14, info.build_id) == SQLITE_OK &&
+            bind_text_or_null(stmt, 15, info.hpfs_build_id) == SQLITE_OK &&
             sqlite3_step(stmt) == SQLITE_DONE)
         {
             sqlite3_finalize(stmt);
@@ -593,9 +626,11 @@ namespace sqlite
                 info.assigned_ports.peer_port = sqlite3_column_int64(stmt, 3);
                 info.assigned_ports.gp_tcp_port_start = sqlite3_column_int64(stmt, 4);
                 info.assigned_ports.gp_udp_port_start = sqlite3_column_int64(stmt, 5);
-                info.status = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 6));
-                info.image_name = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 7));
-                info.contract_id = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 8));
+                info.status = column_text(stmt, 6);
+                info.image_name = column_text(stmt, 7);
+                info.contract_id = column_text(stmt, 8);
+                info.build_id = column_text(stmt, 9);
+                info.hpfs_build_id = column_text(stmt, 10);
                 instances.push_back(info);
             }
         }
@@ -653,8 +688,10 @@ namespace sqlite
             instance.assigned_ports.peer_port = sqlite3_column_int64(stmt, 3);
             instance.assigned_ports.gp_tcp_port_start = sqlite3_column_int64(stmt, 4);
             instance.assigned_ports.gp_udp_port_start = sqlite3_column_int64(stmt, 5);
-            instance.status = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 6));
-            instance.image_name = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 7));
+            instance.status = column_text(stmt, 6);
+            instance.image_name = column_text(stmt, 7);
+            instance.build_id = column_text(stmt, 8);
+            instance.hpfs_build_id = column_text(stmt, 9);
 
             // Finalize and distroys the statement.
             sqlite3_finalize(stmt);

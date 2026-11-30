@@ -10,7 +10,7 @@ namespace msg::json
     constexpr const char *SEP_COLON_NOQUOTE = "\":";
     constexpr const char *DOUBLE_QUOTE = "\"";
     constexpr uint16_t MOMENT_SIZE = 3600;       // Seconds per Moment.
-    constexpr uint16_t INSTANCE_INFO_SIZE = 495; // Size of a single instance info
+    constexpr uint16_t INSTANCE_INFO_SIZE = 615; // Size of a single instance info
     /**
      * Parses a json message sent by the message board.
      * @param d Jsoncons document to which the parsed json should be loaded.
@@ -66,6 +66,28 @@ namespace msg::json
     }
 
     /**
+     * Extracts an optional string field.
+     * @param value Set to the field value, or to an empty string when the field is missing.
+     * @param d The json document holding the field.
+     * @param field The field name.
+     * @return 0 on success. -1 when the field is present but not a string.
+     */
+    int extract_optional_string(std::string &value, const jsoncons::json &d, const char *field)
+    {
+        value.clear();
+        if (!d.contains(field))
+            return 0;
+
+        if (!d[field].is<std::string>())
+        {
+            LOG_ERROR << "Invalid " << field << " value.";
+            return -1;
+        }
+        value = d[field].as<std::string>();
+        return 0;
+    }
+
+    /**
      * Extracts create message from msg.
      * @param msg Populated msg object.
      * @param d The json document holding the read request message.
@@ -74,7 +96,9 @@ namespace msg::json
      *            "type": "create",
      *            "owner_pubkey": "<pubkey of the owner>"
      *            "contract_id": "<contract id>",
-     *            "image": "<docker image key>"
+     *            "image": "<docker image key>",
+     *            "engine_version": "<requested engine version, optional>",
+     *            "engine_os": "<image OS when the image tag doesn't name it, optional>"
      *          }
      * @return 0 on successful extraction. -1 for failure.
      */
@@ -137,6 +161,11 @@ namespace msg::json
         msg.image = d[msg::FLD_IMAGE].as<std::string>();
         msg.outbound_ipv6 = d[msg::FLD_OUTBOUND_IPV6].is<std::string>() ? d[msg::FLD_OUTBOUND_IPV6].as<std::string>() : "-";
         msg.outbound_net_interface = d[msg::FLD_OUTBOUND_NET_INTERFACE].is<std::string>() ? d[msg::FLD_OUTBOUND_NET_INTERFACE].as<std::string>() : "-";
+
+        if (extract_optional_string(msg.engine_version, d, msg::FLD_ENGINE_VERSION) == -1 ||
+            extract_optional_string(msg.engine_os, d, msg::FLD_ENGINE_OS) == -1)
+            return -1;
+
         return 0;
     }
 
@@ -721,6 +750,21 @@ namespace msg::json
     }
 
     /**
+     * Appends the build ID fields after a field separator, ending with the next separator.
+     */
+    void append_build_ids(std::string &msg, const hp::instance_info &instance)
+    {
+        msg += msg::FLD_BUILD_ID;
+        msg += SEP_COLON;
+        msg += instance.build_id;
+        msg += SEP_COMMA;
+        msg += msg::FLD_HPFS_BUILD_ID;
+        msg += SEP_COLON;
+        msg += instance.hpfs_build_id;
+        msg += SEP_COMMA;
+    }
+
+    /**
      * Constructs the response message for list message.
      * @param msg Buffer to construct the generated json message string into.
      *           Message format:
@@ -729,6 +773,8 @@ namespace msg::json
      *              "name": "<instance name>",
      *              "user": "<instance user name>",
      *              "image": "<docker image name>",
+     *              "build_id": "<engine build mounted into the container, empty for legacy instances>",
+     *              "hpfs_build_id": "<engine build that runs hpfs, empty for legacy instances>",
      *              "status": "<status of the instance>",
      *              "peer_port": "<peer port of the instance>",
      *              "user_port": "<user port of the instance>",
@@ -766,6 +812,7 @@ namespace msg::json
             msg += SEP_COLON;
             msg += instance.image_name;
             msg += SEP_COMMA;
+            append_build_ids(msg, instance);
             msg += "contract_id";
             msg += SEP_COLON;
             msg += instance.contract_id;
@@ -831,6 +878,8 @@ namespace msg::json
      *              "name": "<instance name>",
      *              "user": "<instance user name>",
      *              "image": "<docker image name>",
+     *              "build_id": "<engine build mounted into the container, empty for legacy instances>",
+     *              "hpfs_build_id": "<engine build that runs hpfs, empty for legacy instances>",
      *              "status": "<status of the instance>",
      *              "peer_port": "<peer port of the instance>",
      *              "user_port": "<user port of the instance>"
@@ -854,6 +903,7 @@ namespace msg::json
         msg += SEP_COLON;
         msg += instance.image_name;
         msg += SEP_COMMA;
+        append_build_ids(msg, instance);
         msg += "status";
         msg += SEP_COLON;
         msg += instance.status;

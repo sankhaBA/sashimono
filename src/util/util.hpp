@@ -65,6 +65,8 @@ namespace util
 
     int execute_bash_cmd(const char *command, char *output, const int output_len);
 
+    std::string format(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
 } // namespace util
 
 #endif

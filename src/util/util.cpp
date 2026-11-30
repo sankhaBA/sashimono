@@ -494,4 +494,29 @@ namespace util
         return 0;
     }
 
+    /**
+     * Builds a string from a printf-style format, sized exactly, so callers never compute buffer lengths by hand.
+     * @param fmt The printf-style format. The compiler checks the arguments against it.
+     * @return The formatted string, or an empty string if formatting fails.
+     */
+    std::string format(const char *fmt, ...)
+    {
+        va_list args;
+        va_start(args, fmt);
+        va_list args_copy;
+        va_copy(args_copy, args);
+        const int len = vsnprintf(NULL, 0, fmt, args);
+        va_end(args);
+
+        std::string result;
+        if (len > 0)
+        {
+            result.resize(len);
+            if (vsnprintf(result.data(), len + 1, fmt, args_copy) != len)
+                result.clear();
+        }
+        va_end(args_copy);
+        return result;
+    }
+
 } // namespace util

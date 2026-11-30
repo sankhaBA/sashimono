@@ -1,0 +1,72 @@
+name: Runtime images
+
+on:
+  push:
+    branches: [main.ci-implementation]
+    paths:
+      - "runtime-images/**"
+      - ".github/workflows/runtime-images.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-images-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RUNTIME_IMAGE_REPO: ${{ vars.RUNTIME_IMAGE_REPO }}
+  DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        os: [ubt20, ubt24]
+        node: ["", "20"]
+    env:
+      OS: ${{ matrix.os }}
+      NODE: ${{ matrix.node }}
+    steps:
+      - name: Verify configuration
+        run: |
+          : "${RUNTIME_IMAGE_REPO:?Repository variable RUNTIME_IMAGE_REPO is not set}"
+          : "${DOCKERHUB_USERNAME:?Repository variable DOCKERHUB_USERNAME is not set}"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+
+      # A dated tag is published once and never overwritten. New pins need a new APT_SNAPSHOT.
+      - name: Check for a published image
+        id: check
+        run: |
+          mapfile -t tags < <(runtime-images/build.sh tags "$RUNTIME_IMAGE_REPO" "$OS" "$NODE")
+          echo "tags=${tags[*]}" >>"$GITHUB_OUTPUT"
+          if docker manifest inspect "${tags[1]}" >/dev/null 2>&1; then
+            echo "::notice::${tags[1]} is already published. Bump APT_SNAPSHOT in versions.env to publish new pins."
+            echo "published=true" >>"$GITHUB_OUTPUT"
+          fi
+
+      - name: Build
+        if: steps.check.outputs.published != 'true'
+        run: runtime-images/build.sh build "$RUNTIME_IMAGE_REPO" "$OS" "$NODE"
+
+      - name: Push
+        if: steps.check.outputs.published != 'true'
+        env:
+          TAGS: ${{ steps.check.outputs.tags }}
+        run: |
+          for tag in $TAGS; do
+            docker push "$tag"
+          done
+
+      - name: Log out of Docker Hub
+        if: always()
+        run: docker logout

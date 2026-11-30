@@ -43,6 +43,7 @@ add_executable(sagent
     src/sqlite.cpp
     src/hp_manager.cpp
     src/hpfs_manager.cpp
+    src/engine.cpp
     src/msg/msg_parser.cpp
     src/msg/json/msg_json.cpp
     src/main.cpp

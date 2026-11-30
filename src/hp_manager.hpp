@@ -59,6 +59,8 @@ namespace hp
         std::string status;
         std::string username;
         std::string image_name;
+        std::string build_id;      // Empty for legacy instances.
+        std::string hpfs_build_id; // Empty for legacy instances.
     };
 
     // Represents a lease data retured from message board database.
@@ -83,13 +85,14 @@ namespace hp
 
     void deinit();
 
-    int create_new_instance(std::string &error_msg, instance_info &info, std::string_view container_name, std::string_view owner_pubkey, const std::string &contract_id, const std::string &image_key, std::string_view outbound_ipv6, std::string_view outbound_net_interface);
+    int create_new_instance(std::string &error_msg, instance_info &info, std::string_view container_name, std::string_view owner_pubkey, const std::string &contract_id, const std::string &image_key, std::string_view outbound_ipv6, std::string_view outbound_net_interface,
+                            const std::string &engine_version, const std::string &engine_os);
 
     int strip_image_settings(std::string_view image, std::string &docker_image);
 
     int initiate_instance(std::string &error_msg, std::string_view container_name, const msg::initiate_msg &config_msg);
 
-    int create_container(std::string_view username, std::string_view image_name, std::string_view container_name, std::string_view contract_dir, const ports &assigned_ports, instance_info &info);
+    int create_container(std::string_view username, std::string_view image_name, std::string_view container_name, std::string_view contract_dir, const ports &assigned_ports, std::string_view build_id, instance_info &info);
 
     int read_container_settings(std::string_view username, container_settings &settings);
 
@@ -118,7 +121,7 @@ namespace hp
 
     int install_user(int &user_id, std::string &username, const size_t max_cpu_us, const size_t max_mem_kbytes, const size_t max_swap_kbytes,
                      const size_t storage_kbytes, std::string_view container_name, const ports instance_ports, std::string_view docker_image,
-                     std::string_view outbound_ipv6, std::string_view outbound_net_interface);
+                     std::string_view outbound_ipv6, std::string_view outbound_net_interface, std::string_view hpfs_bin);
 
     int uninstall_user(std::string_view username, const ports assigned_ports, std::string_view instance_name);
 

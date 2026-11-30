@@ -2,6 +2,7 @@
 #include "crypto.hpp"
 #include "util/util.hpp"
 #include "sqlite.hpp"
+#include "engine.hpp"
 
 namespace hp
 {
@@ -32,7 +33,9 @@ namespace hp
     // We keep docker logs at size limit of 10mb, We only need these logs for docker instance failure debugging since all other logs are kept in files.
     // For the local log driver compression, minimum max-file should be 2. So we keep two logs each max-size is 5mb
     constexpr const char *DOCKER_CREATE = "DOCKER_HOST=unix:///run/user/$(id -u %s)/docker.sock timeout --foreground -v -s SIGINT %ss %s/dockerbin/docker create -t -i --stop-signal=SIGINT --log-driver local \
-     --log-opt max-size=5m --log-opt max-file=2 --name=%s -p %s:%s -p %s:%s -p %s:%s/udp -p %s:%s -p %s:%s -p %s:%s/udp -p %s:%s/udp --restart unless-stopped --mount type=bind,source=%s,target=/contract --env-file %s %s%s";
+     --log-opt max-size=5m --log-opt max-file=2 --name=%s -p %s:%s -p %s:%s -p %s:%s/udp -p %s:%s -p %s:%s -p %s:%s/udp -p %s:%s/udp --restart unless-stopped --mount type=bind,source=%s,target=/contract%s --env-file %s %s%s";
+    // Mounted by build ID, never through latest-<os>: Docker resolves links on every start, so a reboot would move the instance to a newer build.
+    constexpr const char *ENGINE_MOUNT = " --mount type=bind,source=%s,target=/usr/local/bin/hotpocket,readonly";
     constexpr const char *DOCKER_RUN_CONTRACT = " run /contract";
     constexpr const char *INSTANCE_SETUP_START = "sudo -u %s XDG_RUNTIME_DIR=/run/user/$(id -u %s) systemctl --user start --no-block instance_setup";
     // Files written by user-install.sh, relative to the instance user's home directory.
@@ -130,9 +133,12 @@ namespace hp
      * @param owner_pubkey Public key of the instance owner.
      * @param contract_id Contract id to be configured.
      * @param image Docker image name to use (image prefix name must exists).
+     * @param engine_version Requested engine version, or empty.
+     * @param engine_os Image OS, used only when the image tag doesn't name one.
      * @return 0 on success and -1 on error.
      */
-    int create_new_instance(std::string &error_msg, instance_info &info, std::string_view container_name, std::string_view owner_pubkey, const std::string &contract_id, const std::string &image, std::string_view outbound_ipv6, std::string_view outbound_net_interface)
+    int create_new_instance(std::string &error_msg, instance_info &info, std::string_view container_name, std::string_view owner_pubkey, const std::string &contract_id, const std::string &image, std::string_view outbound_ipv6, std::string_view outbound_net_interface,
+                            const std::string &engine_version, const std::string &engine_os)
     {
         // Creating an instance with same name is not allowed.
         hp::instance_info existing_instance;
@@ -185,6 +191,14 @@ namespace hp
             return -1;
         }
 
+        // Chosen before anything is created, so a lease with no matching build costs nothing.
+        engine::build_selection engine_build;
+        if (engine::select_build(engine_build, error_msg, image, engine_version, engine_os) == -1)
+        {
+            LOG_ERROR << "No engine build for image " << image << " and engine '" << engine_version << "': " << error_msg;
+            return -1;
+        }
+
         ports instance_ports;
         if (!vacant_ports.empty())
         {
@@ -206,7 +220,7 @@ namespace hp
         std::string username;
         if (install_user(
                 user_id, username, instance_resources.cpu_us, instance_resources.mem_kbytes, instance_resources.swap_kbytes,
-                instance_resources.storage_kbytes, container_name, instance_ports, image, outbound_ipv6, outbound_net_interface) == -1)
+                instance_resources.storage_kbytes, container_name, instance_ports, image, outbound_ipv6, outbound_net_interface, engine::hpfs_path(engine_build)) == -1)
         {
             error_msg = USER_INSTALL_ERROR;
             return -1;
@@ -215,7 +229,7 @@ namespace hp
         const std::string contract_dir = util::get_user_contract_dir(username, container_name);
 
         if (create_contract(username, owner_pubkey, contract_id, contract_dir, instance_ports, info) == -1 ||
-            create_container(username, docker_image, container_name, contract_dir, instance_ports, info) == -1 ||
+            create_container(username, docker_image, container_name, contract_dir, instance_ports, engine_build.build_id, info) == -1 ||
             start_instance_setup(username) == -1)
         {
             error_msg = INSTANCE_ERROR;
@@ -225,6 +239,8 @@ namespace hp
             return -1;
         }
 
+        info.build_id = engine_build.build_id;
+        info.hpfs_build_id = engine_build.hpfs_build_id;
         if (sqlite::insert_hp_instance_row(db, info) == -1)
         {
             error_msg = DB_WRITE_ERROR;
@@ -364,9 +380,10 @@ namespace hp
      * @param container_name Name of the container.
      * @param contract_dir Directory for the contract.
      * @param assigned_ports Assigned ports to the container.
+     * @param build_id Engine build mounted read-only at /usr/local/bin/hotpocket. Empty for legacy images.
      * @return 0 on success execution or relavent error code on error.
      */
-    int create_container(std::string_view username, std::string_view image_name, std::string_view container_name, std::string_view contract_dir, const ports &assigned_ports, instance_info &info)
+    int create_container(std::string_view username, std::string_view image_name, std::string_view container_name, std::string_view contract_dir, const ports &assigned_ports, std::string_view build_id, instance_info &info)
     {
         container_settings settings;
         if (read_container_settings(username, settings) == -1)
@@ -387,24 +404,19 @@ namespace hp
         const std::string env_vars_file = "/home/" + std::string(username) + ENV_VARS_FILE;
         const std::string_view run_args = settings.run_contract ? DOCKER_RUN_CONTRACT : "";
         const std::string timeout = std::to_string(DOCKER_CREATE_TIMEOUT_SECS);
-        const int len = 385 + username.length() + timeout.length() + conf::ctx.exe_dir.length() + container_name.length() +
-                        user_port.length() + internal_user_port.length() + (peer_port.length() * 2) + (internal_peer_port.length() * 2) +
-                        gp_tcp_port_1.length() + internal_gp_tcp_port_1.length() + gp_tcp_port_2.length() + internal_gp_tcp_port_2.length() +
-                        gp_udp_port_1.length() + internal_gp_udp_port_1.length() + gp_udp_port_2.length() + internal_gp_udp_port_2.length() +
-                        contract_dir.length() + env_vars_file.length() + image_name.length() + run_args.length();
-        char command[len];
-        sprintf(command, DOCKER_CREATE, username.data(), timeout.data(), conf::ctx.exe_dir.data(), container_name.data(),
-                user_port.data(), internal_user_port.data(),
-                peer_port.data(), internal_peer_port.data(),
-                peer_port.data(), internal_peer_port.data(),
-                gp_tcp_port_1.data(), internal_gp_tcp_port_1.data(),
-                gp_tcp_port_2.data(), internal_gp_tcp_port_2.data(),
-                gp_udp_port_1.data(), internal_gp_udp_port_1.data(),
-                gp_udp_port_2.data(), internal_gp_udp_port_2.data(),
-                contract_dir.data(), env_vars_file.data(), image_name.data(), run_args.data());
+        const std::string engine_mount = build_id.empty() ? "" : util::format(ENGINE_MOUNT, engine::build_dir(build_id).c_str());
+        const std::string command = util::format(DOCKER_CREATE, username.data(), timeout.c_str(), conf::ctx.exe_dir.c_str(), container_name.data(),
+                                                 user_port.c_str(), internal_user_port.c_str(),
+                                                 peer_port.c_str(), internal_peer_port.c_str(),
+                                                 peer_port.c_str(), internal_peer_port.c_str(),
+                                                 gp_tcp_port_1.c_str(), internal_gp_tcp_port_1.c_str(),
+                                                 gp_tcp_port_2.c_str(), internal_gp_tcp_port_2.c_str(),
+                                                 gp_udp_port_1.c_str(), internal_gp_udp_port_1.c_str(),
+                                                 gp_udp_port_2.c_str(), internal_gp_udp_port_2.c_str(),
+                                                 contract_dir.data(), engine_mount.c_str(), env_vars_file.c_str(), image_name.data(), run_args.data());
 
         LOG_INFO << "Creating the docker container. name: " << container_name;
-        if (system(command) != 0)
+        if (command.empty() || system(command.c_str()) != 0)
         {
             LOG_ERROR << "Error when running container. name: " << container_name;
             return -1;
@@ -1064,10 +1076,12 @@ namespace hp
      * @param max_swap_kbytes Swap memory quota allowed for this user.
      * @param storage_kbytes Disk quota allowed for this user.
      * @param instance_ports Ports assigned to the instance.
+     * @param hpfs_bin Absolute path of the hpfs binary the instance's hpfs units run.
      */
     int install_user(
         int &user_id, std::string &username, const size_t max_cpu_us, const size_t max_mem_kbytes, const size_t max_swap_kbytes, const size_t storage_kbytes,
-        std::string_view container_name, const ports instance_ports, std::string_view docker_image, std::string_view outbound_ipv6, std::string_view outbound_net_interface)
+        std::string_view container_name, const ports instance_ports, std::string_view docker_image, std::string_view outbound_ipv6, std::string_view outbound_net_interface,
+        std::string_view hpfs_bin)
     {
         const std::vector<std::string_view> input_params = {
             std::to_string(max_cpu_us),
@@ -1084,7 +1098,8 @@ namespace hp
             docker_image,
             conf::cfg.docker.registry_address,
             outbound_ipv6,
-            outbound_net_interface};
+            outbound_net_interface,
+            hpfs_bin};
         std::vector<std::string> output_params;
         if (util::execute_bash_file(conf::ctx.user_install_sh, output_params, input_params) == -1)
             return -1;
