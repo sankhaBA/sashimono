@@ -1,7 +1,7 @@
 #!/bin/bash
 # Sashimono contract instance user installation script.
 # This is intended to be called by Sashimono agent.
-version=1.9
+version=1.10
 
 # Check for user cpu and memory quotas.
 cpu=$1
@@ -19,11 +19,12 @@ docker_image=${12}
 docker_registry=${13}
 outbound_ipv6=${14}
 outbound_net_interface=${15}
+hpfs_bin=${16} # Absolute path of this instance's hpfs. "-" means the shared /usr/bin/sashimono/hpfs link.
 
 
 if [ -z "$cpu" ] || [ -z "$memory" ] || [ -z "$swapmem" ] || [ -z "$disk" ] || [ -z "$contract_dir" ] ||
     [ -z "$contract_uid" ] || [ -z "$contract_gid" ] || [ -z "$peer_port" ] || [ -z "$user_port" ] || [ -z "$gp_udp_port_start" ] || [ -z "$gp_tcp_port_start" ] ||
-    [ -z "$docker_image" ] || [ -z "$docker_registry" ] || [ -z "$outbound_ipv6" ] || [ -z "$outbound_net_interface" ]; then
+    [ -z "$docker_image" ] || [ -z "$docker_registry" ] || [ -z "$outbound_ipv6" ] || [ -z "$outbound_net_interface" ] || [ -z "$hpfs_bin" ]; then
     echo "INVALID_PARAMS,INST_ERR" && exit 1
 fi
 
@@ -35,6 +36,11 @@ group="sashiuser"
 cgroupsuffix="-cg"
 user_dir=/home/$user
 script_dir=$(dirname "$(realpath "$0")")
+[ "$hpfs_bin" == "-" ] && hpfs_bin="$script_dir/hpfs"
+# The path is written into the hpfs unit files, inside a quoted bash -c command.
+if [[ ! "$hpfs_bin" =~ ^/[A-Za-z0-9._/-]+$ || ! -x "$hpfs_bin" ]]; then
+    echo "INVALID_HPFS,INST_ERR" && exit 1
+fi
 docker_bin=$script_dir/dockerbin
 docker_img_dir=$docker_bin/images
 docker_service="docker.service"
@@ -570,7 +576,7 @@ StartLimitIntervalSec=0
 Type=simple
 ExecStartPre=/bin/bash -c '( ! /bin/grep -qs $user_dir/$contract_dir/contract_fs/mnt /proc/mounts ) || /bin/fusermount -u $user_dir/$contract_dir/contract_fs/mnt'
 EnvironmentFile=-$user_dir/.serviceconf
-ExecStart=/bin/bash -c '$script_dir/hpfs fs -f $user_dir/$contract_dir/contract_fs -m $user_dir/$contract_dir/contract_fs/mnt -u $contract_host_uid:$contract_host_gid -t \${HPFS_TRACE}\$([ \$HPFS_MERGE = \"true\" ] && echo \" -g\")'
+ExecStart=/bin/bash -c '$hpfs_bin fs -f $user_dir/$contract_dir/contract_fs -m $user_dir/$contract_dir/contract_fs/mnt -u $contract_host_uid:$contract_host_gid -t \${HPFS_TRACE}\$([ \$HPFS_MERGE = \"true\" ] && echo \" -g\")'
 Restart=on-failure
 RestartSec=5
 [Install]
@@ -583,7 +589,7 @@ StartLimitIntervalSec=0
 Type=simple
 ExecStartPre=/bin/bash -c '( ! /bin/grep -qs $user_dir/$contract_dir/ledger_fs/mnt /proc/mounts ) || /bin/fusermount -u $user_dir/$contract_dir/ledger_fs/mnt'
 EnvironmentFile=-$user_dir/.serviceconf
-ExecStart=$script_dir/hpfs fs -f $user_dir/$contract_dir/ledger_fs -m $user_dir/$contract_dir/ledger_fs/mnt -t \${HPFS_TRACE} -g
+ExecStart=$hpfs_bin fs -f $user_dir/$contract_dir/ledger_fs -m $user_dir/$contract_dir/ledger_fs/mnt -t \${HPFS_TRACE} -g
 Restart=on-failure
 RestartSec=5
 [Install]
