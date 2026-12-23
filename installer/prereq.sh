@@ -283,4 +283,6 @@ if mount | grep "type cgroup2" | grep -q "/sys/fs/cgroup/unified"; then
     fi
 fi
 
+[ -f /run/reboot-required ] && stage "NOTE: This system has a pending reboot (e.g. for a newer kernel). Please reboot after the installation."
+
 exit 0

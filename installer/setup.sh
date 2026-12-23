@@ -9,6 +9,9 @@
     # set the LANG environment variable to a universal encoding
     export LANG=C.UTF-8
 
+    # Our output filters hide package manager dialogs, so an interactive one would block the setup unseen.
+    export DEBIAN_FRONTEND=noninteractive
+
     evernode="Evernode"
     maxmind_creds="687058:FtcQjM0emHFMEfgI"
     alloc_ratio=80
