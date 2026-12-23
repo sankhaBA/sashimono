@@ -26,6 +26,11 @@ if [ -z "$cpu" ] || [ -z "$memory" ] || [ -z "$swapmem" ] || [ -z "$disk" ] || [
     echo "INVALID_PARAMS,INST_ERR" && exit 1
 fi
 
+# The image name comes from the tenant and this script runs as root. Only allow docker image reference characters.
+# "/.." is rejected because the name is also used to build the local image path.
+image_regex='^[A-Za-z0-9][A-Za-z0-9._/:@-]*$'
+([ ${#docker_image} -gt 512 ] || [[ ! "$docker_image" =~ $image_regex ]] || [[ "$docker_image" == *"/.."* ]]) && echo "INVALID_IMAGE,INST_ERR" && exit 1
+
 prefix="sashi"
 suffix=$(date +%s%N) # Epoch nanoseconds
 user="$prefix$suffix"
@@ -38,7 +43,9 @@ docker_bin=$script_dir/dockerbin
 docker_img_dir=$docker_bin/images
 docker_service="docker.service"
 docker_pull_timeout_secs=120
-cleanup_script=$user_dir/uninstall_cleanup.sh
+# Root runs this at uninstall, so it must stay in a root only directory.
+cleanup_dir=/etc/sashimono/cleanup
+cleanup_script=$cleanup_dir/$user.sh
 gp_udp_port_count=2
 gp_tcp_port_count=2
 
@@ -95,6 +102,9 @@ usermod -a -G $group $user
 loginctl enable-linger $user # Enable lingering to support rootless dockerd service installation.
 chmod o-rwx "$user_dir"
 echo "Created '$user' user."
+
+# Create the cleanup script directory with root only access.
+mkdir -p $cleanup_dir && chown root:root $cleanup_dir && chmod 700 $cleanup_dir || rollback "CLEANUP_DIR_ERR"
 
 # Creating a secondary user for the contract.
 # This is the respective host user for the child user of the sashimono user inside docker container.
@@ -235,6 +245,7 @@ if [ "$outbound_ipv6" != "-" ] && [ "$outbound_net_interface" != "-" ]; then
 
     # Add instructions to the cleanup script so the outbound ip assignment will be removed upon user install.
     echo "ip addr del $outbound_ipv6 dev $outbound_net_interface" >>$cleanup_script
+    chmod 700 $cleanup_script
 fi
 
 # Overwrite docker-rootless cli args on the docker service unit file (ExecStart is not supported by override.conf).
@@ -260,7 +271,7 @@ echo "Installed rootless dockerd."
 
 echo "Downloading the docker image $docker_image."
 img_local_path=$docker_img_dir/$(echo "$docker_image" | tr : -)
-"$docker_bin"/download-frozen-image-v2.sh $img_local_path $docker_image || rollback "DOCKER_PULL"
+"$docker_bin"/download-frozen-image-v2.sh "$img_local_path" "$docker_image" || rollback "DOCKER_PULL"
 
 img_local_tar_path=$img_local_path.tar
 echo "Saving the downloaded image as a tarball: $img_local_tar_path"

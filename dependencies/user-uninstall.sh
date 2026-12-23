@@ -29,7 +29,7 @@ user_id=$(id -u "$user")
 user_runtime_dir="/run/user/$user_id"
 script_dir=$(dirname "$(realpath "$0")")
 docker_bin=$script_dir/dockerbin
-cleanup_script=$user_dir/uninstall_cleanup.sh
+cleanup_script=/etc/sashimono/cleanup/$user.sh
 gp_udp_port_count=2
 gp_tcp_port_count=2
 
@@ -145,10 +145,13 @@ done
 echo "Deleting contract user '$contract_user'"
 userdel "$contract_user"
 
-if [ -f $cleanup_script ]; then
+if [ -f "$cleanup_script" ]; then
     echo "Executing cleanup script..."
-    chmod +x $cleanup_script
-    /bin/bash -c $cleanup_script
+    /bin/bash "$cleanup_script"
+    rm -f "$cleanup_script"
+elif [ -f "$user_dir/uninstall_cleanup.sh" ]; then
+    # Older versions kept this script in the instance user's home, where it cannot be trusted. So never run it.
+    echo "WARNING: Skipped the old cleanup script of '$user'. If it had an outbound ipv6 address, remove it manually."
 fi
 
 echo "Deleting user '$user'"
